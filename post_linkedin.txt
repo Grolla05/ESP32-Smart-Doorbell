@@ -1,0 +1,21 @@
+Minha campainha agora manda mensagem no celular. 🔔
+
+O projeto: um ESP32 ligado a um botão comum que toca um "ding-dong" num buzzer e, logo em seguida, avisa pelo Telegram que tem alguém na porta.
+
+O que tem no projeto:
+• Notificação pelo bot do Telegram via HTTPS, com o certificado do servidor validado (nada de setInsecure por padrão)
+• Melodia não bloqueante no buzzer, acionado por um transistor NPN e PWM do ESP32
+• Anti-spam de 10 s para quem fica apertando sem parar
+• Fila de reenvio: se o Wi-Fi cair, o toque fica guardado e chega depois, avisando quanto tempo atrasou
+• Tela OLED com status do Wi-Fi, contador de toques e resultado do último envio
+• Lógica separada do hardware, com 41 testes automatizados (Unity) rodando no PC
+• CI no GitHub Actions: roda os testes e compila o firmware para ESP32 a cada push
+• Esquemático no LTspice, com simulação do driver do buzzer
+
+O que mais me chamou atenção: uma requisição HTTPS trava o ESP32 por 1 a 2 segundos só no handshake TLS. Se a mensagem saísse primeiro, quem está na porta ficaria esperando o som. A solução foi tocar a campainha antes e só liberar o envio quando a melodia termina.
+
+Código e esquemático no GitHub: https://github.com/Grolla05/ESP32-Smart-Doorbell
+
+[adicionar foto/vídeo da montagem]
+
+#ESP32 #Arduino #IoT #Telegram #Embedded #EngenhariaDeControleEAutomação #Maker #Portfólio
