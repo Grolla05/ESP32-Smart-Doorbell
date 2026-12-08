@@ -27,6 +27,8 @@ import zipfile
 from PIL import Image, ImageDraw, ImageFont
 
 GRID = 16
+# Altura do texto no LTspice por índice de tamanho (WINDOW/TEXT ... <tam>), em unidades do esquemático.
+TAM_LT = {0: 10, 1: 16, 2: 24, 3: 32, 4: 40, 5: 56, 6: 80, 7: 112}
 LTSPICE_DIRS = [
     os.environ.get("LTSPICE_LIB", ""),
     r"C:/Program Files/ADI/LTspice",
@@ -94,9 +96,9 @@ class Simbolo:
                 elif k == "PINATTR" and t[1] == "PinName" and pino is not None:
                     pino[2] = " ".join(t[2:])
                 elif k == "WINDOW":
-                    self.janelas[int(t[1])] = (int(t[2]), int(t[3]))
+                    self.janelas[int(t[1])] = (int(t[2]), int(t[3]), int(t[5]) if len(t) > 5 and t[5].isdigit() else 2)
                 elif k == "TEXT":
-                    self.textos.append((int(t[1]), int(t[2]), " ".join(t[5:]).lstrip(";")))
+                    self.textos.append((int(t[1]), int(t[2]), " ".join(t[5:]).lstrip(";"), int(t[4]) if t[4].isdigit() else 2))
             except (ValueError, IndexError):
                 pass
         self.vazio = texto is None
@@ -147,19 +149,19 @@ def ler_asc(caminho):
                 atual["sym"] = Simbolo(ler_asy(t[1], pasta))
                 simbolos.append(atual)
             elif k == "WINDOW" and atual is not None:
-                atual["janelas"][int(t[1])] = (int(t[2]), int(t[3]))
+                atual["janelas"][int(t[1])] = (int(t[2]), int(t[3]), int(t[5]) if len(t) > 5 and t[5].isdigit() else 2)
             elif k == "SYMATTR" and atual is not None:
                 if t[1] == "InstName":
                     atual["inst"] = " ".join(t[2:])
                 elif t[1] == "Value":
                     atual["valor"] = " ".join(t[2:])
             elif k == "TEXT":
-                m = re.match(r"TEXT\s+(-?\d+)\s+(-?\d+)\s+\S+\s+\d+\s+(.*)", ln)
+                m = re.match(r"TEXT\s+(-?\d+)\s+(-?\d+)\s+\S+\s+(\d+)\s+(.*)", ln)
                 if m:
-                    corpo = m.group(3)
+                    corpo = m.group(4)
                     diretiva = corpo.startswith("!")
                     textos.append((int(m.group(1)), int(m.group(2)),
-                                   corpo[1:].replace("\\n", "\n"), diretiva))
+                                   corpo[1:].replace("\\n", "\n"), diretiva, int(m.group(3))))
     return fios, flags, simbolos, textos
 
 
@@ -225,6 +227,10 @@ def checar(fios, flags, simbolos, textos_px):
         ligado = (x, y) in pontos_flag or any(ponto_no_segmento((x, y), f) for f in fios)
         if not ligado:
             avisos.append(f"pino '{nome or '?'}' em ({x},{y}) sem ligação")
+    # rótulo de rede colado direto no pino (sem fio): no LTspice o texto encavala no símbolo
+    for x, y, nome in flags:
+        if nome != "0" and (x, y) in pontos_pino and not any(ponto_no_segmento((x, y), f) for f in fios):
+            avisos.append(f"rótulo '{nome}' colado no pino em ({x},{y}): use um fio de >= 32 até o rótulo")
     # símbolos sobrepostos
     caixas = [(s["inst"], bbox_simbolo(s)) for s in simbolos]
     for i in range(len(caixas)):
@@ -269,7 +275,7 @@ def renderizar(caminho, saida, escala):
         xs.append(x); ys.append(y)
     for s in simbolos:
         b = bbox_simbolo(s); xs += [b[0], b[2]]; ys += [b[1], b[3]]
-    for x, y, t, _ in textos:
+    for x, y, t, *_ in textos:
         xs.append(x); ys.append(y)
     if not xs:
         sys.exit("esquemático vazio")
@@ -279,16 +285,35 @@ def renderizar(caminho, saida, escala):
     H = int((max(ys) - oy + margem) * escala)
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
-    f_txt, f_peq = fonte(int(14 * escala)), fonte(int(11 * escala))
     P = lambda x, y: ((x - ox) * escala, (y - oy) * escala)
     lw = max(1, int(2 * escala))
     textos_px = []
 
-    def texto(x, y, t, cor="black", fnt=None, ancora="la"):
-        fnt = fnt or f_txt
+    fontes = {}
+
+    def fnt_lt(tam):
+        px = max(8, int(TAM_LT.get(tam, 24) * escala * 0.85))
+        if px not in fontes:
+            fontes[px] = fonte(px)
+        return fontes[px]
+
+    def texto(x, y, t, cor="black", tam=2, ancora="la", vertical=False):
+        """Desenha texto no tamanho que o LTspice usa; vertical = girado 90 graus (rótulo em fio vertical)."""
+        fnt = fnt_lt(tam)
         xy = P(x, y)
-        d.multiline_text(xy, t, fill=cor, font=fnt, anchor=ancora if "\n" not in t else None)
-        bb = d.multiline_textbbox(xy, t, font=fnt, anchor=ancora if "\n" not in t else None)
+        multi = "\n" in t
+        if not vertical:
+            d.multiline_text(xy, t, fill=cor, font=fnt, anchor=None if multi else ancora)
+            bb = d.multiline_textbbox(xy, t, font=fnt, anchor=None if multi else ancora)
+        else:
+            tb = d.textbbox((0, 0), t, font=fnt)
+            w, h = tb[2] - tb[0] + 4, tb[3] - tb[1] + 4
+            tmp = Image.new("RGBA", (w, h), (255, 255, 255, 0))
+            ImageDraw.Draw(tmp).text((2 - tb[0], 2 - tb[1]), t, fill=cor, font=fnt)
+            tmp = tmp.rotate(90, expand=True)
+            px_, py_ = int(xy[0] - tmp.width), int(xy[1] - tmp.height)   # texto acima do ponto
+            img.paste(tmp, (px_, py_), tmp)
+            bb = (px_, py_, px_ + tmp.width, py_ + tmp.height)
         textos_px.append((t.split("\n")[0][:30], bb))
 
     # grade leve
@@ -324,16 +349,17 @@ def renderizar(caminho, saida, escala):
         for px, py, nome in sym.pinos:
             q = T(px, py)
             d.rectangle([q[0] - 2, q[1] - 2, q[0] + 2, q[1] + 2], outline=(160, 0, 0))
-        for tx, ty, t in sym.textos:
+        for tx, ty, t, tam in sym.textos:
             q = transformar(tx, ty, R)
-            texto(X + q[0], Y + q[1], t, cor=(0, 0, 160), fnt=f_peq)
+            texto(X + q[0], Y + q[1], t, cor=(0, 0, 160), tam=tam)
         # nome e valor
         for idx, val in ((0, s["inst"]), (3, s["valor"])):
             if not val:
                 continue
-            jx, jy = s["janelas"].get(idx) or sym.janelas.get(idx) or (24, -24 if idx == 0 else 8)
+            jan = s["janelas"].get(idx) or sym.janelas.get(idx) or (24, -24 if idx == 0 else 8, 2)
+            jx, jy, tam = (list(jan) + [2])[:3]
             q = transformar(jx, jy, R) if idx not in s["janelas"] else (jx, jy)
-            texto(X + q[0], Y + q[1], val, fnt=f_txt)
+            texto(X + q[0], Y + q[1], val, tam=tam)
 
     for f in fios:
         d.line([P(f[0], f[1]), P(f[2], f[3])], fill=(0, 120, 0), width=lw)
@@ -354,10 +380,25 @@ def renderizar(caminho, saida, escala):
             s_ = 12 * escala
             d.polygon([(c[0] - s_, c[1]), (c[0] + s_, c[1]), (c[0], c[1] + s_)], outline="black", width=lw)
         else:
-            texto(x + 6, y - 6, nome, cor=(140, 0, 140), ancora="ls")
+            vert = [f for f in fios if f[0] == f[2] == x and y in (f[1], f[3])]
+            horiz = [f for f in fios if f[1] == f[3] == y and x in (f[0], f[2])]
+            if vert and not horiz:
+                outro = vert[0][3] if vert[0][1] == y else vert[0][1]
+                if outro > y:      # fio desce: rótulo acima
+                    texto(x + 10, y - 6, nome, cor=(140, 0, 140), vertical=True)
+                else:              # fio sobe: rótulo abaixo
+                    texto(x + 10, y + 6 + TAM_LT[2] * 0 + len(nome) * 14, nome, cor=(140, 0, 140), vertical=True)
+            else:
+                outro_x = None
+                if horiz:
+                    outro_x = horiz[0][2] if horiz[0][0] == x else horiz[0][0]
+                if outro_x is not None and outro_x > x:   # fio vai para a direita: rótulo à esquerda
+                    texto(x - 6, y + 8, nome, cor=(140, 0, 140), ancora="rs")
+                else:
+                    texto(x + 6, y + 8, nome, cor=(140, 0, 140), ancora="ls")
 
-    for x, y, t, diretiva in textos:
-        texto(x, y, t, cor=(0, 0, 0) if diretiva else (90, 90, 90), fnt=f_peq)
+    for x, y, t, diretiva, tam in textos:
+        texto(x, y, t, cor=(0, 0, 0) if diretiva else (0, 0, 200), tam=tam)
 
     img.save(saida)
     return checar(fios, flags, simbolos, textos_px)

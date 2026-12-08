@@ -1,6 +1,6 @@
 Version 4
 SymbolType BLOCK
-RECTANGLE Normal 0 -48 208 224
+RECTANGLE Normal 0 -48 256 224
 TEXT 8 0 Left 2 SDA
 TEXT 8 48 Left 2 SCL
 TEXT 8 112 Left 2 VCC
